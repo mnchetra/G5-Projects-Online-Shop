@@ -2,11 +2,10 @@
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { setLocale } from '../i18n';
-import { Boxes, ClipboardList, UsersRound, Plus, X, Trash2, Pencil, Tags, ShieldCheck, LayoutDashboard, Warehouse, BarChart3, CreditCard, BadgePercent, Truck, Star, Bell, FileText, ScrollText, Settings, Sun, Moon } from 'lucide-vue-next';
+import { Boxes, ClipboardList, UsersRound, Plus, X, Trash2, Pencil, Tags, ShieldCheck, LayoutDashboard, Warehouse, CreditCard, BadgePercent, Truck, Star, Bell, FileText, ScrollText, Settings, Sun, Moon } from 'lucide-vue-next';
 import AdminOrdersTable from '../components/AdminOrdersTable.vue';
 import AdminSecurityCenter, { type AdminSecuritySection } from '../components/AdminSecurityCenter.vue';
 import AdminCommerceWorkspace, { type CommerceWorkspaceSection } from '../components/AdminCommerceWorkspace.vue';
-import AdminEscrowDesk from '../components/AdminEscrowDesk.vue';
 import { api, apiErrorMessage } from '../services/api';
 import type { Product } from '../data/products';
 
@@ -33,7 +32,46 @@ const walletForm = reactive({ direction: 'CREDIT' as 'CREDIT' | 'DEBIT', amount:
 const editingProductId = ref<string | null>(null);
 const editingCategoryId = ref<string | null>(null);
 const imageFile = ref<File | null>(null);
-const stats = ref({ orders: 0, customers: 0, products: 0, revenue: 0 });
+type AdminEscrowRecord = {
+  id: string;
+  orderId: string;
+  amount: number | string;
+  status: 'INITIATED' | 'FUNDS_LOCKED' | 'DISPATCHED' | 'RELEASED' | 'DISPUTED' | 'REFUNDED';
+  bakongMd5?: string | null;
+  inspectionDays?: number;
+  autoReleaseAt?: string | null;
+  dispatchedAt?: string | null;
+  releasedAt?: string | null;
+  createdAt: string;
+  order: {
+    orderNumber: string;
+    customerName: string;
+    customerPhone: string;
+    total: number | string;
+    paymentMethod: string;
+    status: string;
+    createdAt: string;
+    items?: { productNameEn: string; productNameKm: string; quantity: number }[];
+  };
+};
+
+type AdminStats = {
+  orders: number;
+  customers: number;
+  products: number;
+  revenue: number;
+  escrowStats?: {
+    total: number;
+    fundsLocked: number;
+    dispatched: number;
+    released: number;
+    disputed: number;
+    totalVolume: number | string;
+  };
+  recentEscrows?: AdminEscrowRecord[];
+};
+
+const stats = ref<AdminStats>({ orders: 0, customers: 0, products: 0, revenue: 0 });
 const products = ref<AdminProduct[]>([]);
 const orders = ref<AdminOrder[]>([]);
 const customers = ref<AdminCustomer[]>([]);
@@ -45,13 +83,11 @@ const commerceSection = computed(() => tab.value as CommerceWorkspaceSection);
 const securitySection = computed<AdminSecuritySection>(() => tab.value === 'users-roles' ? 'users' : tab.value === 'audit' ? 'audit' : 'overview');
 const tabs = computed(() => [
   { id: 'dashboard', label: locale.value === 'km' ? 'ផ្ទាំងគ្រប់គ្រង' : 'Dashboard', icon: LayoutDashboard },
-  { id: 'escrow', label: locale.value === 'km' ? 'ធានាប្រាក់ Escrow' : 'Bakong Escrow Desk', icon: ShieldCheck },
   { id: 'orders', label: t('admin.orders'), icon: ClipboardList },
   { id: 'products', label: t('admin.products'), icon: Boxes },
   { id: 'categories', label: t('admin.categories'), icon: Tags },
   { id: 'customers', label: t('admin.customers'), icon: UsersRound },
   { id: 'inventory', label: locale.value === 'km' ? 'សារពើភ័ណ្ឌ' : 'Inventory', icon: Warehouse },
-  { id: 'sales', label: locale.value === 'km' ? 'ការលក់ និងចំណូល' : 'Sales & revenue', icon: BarChart3 },
   { id: 'payments', label: locale.value === 'km' ? 'ការទូទាត់' : 'Payments', icon: CreditCard },
   { id: 'discounts', label: locale.value === 'km' ? 'ការបញ្ចុះតម្លៃ និងគូប៉ុង' : 'Discounts & coupons', icon: BadgePercent },
   { id: 'shipping', label: locale.value === 'km' ? 'ការដឹកជញ្ជូន' : 'Shipping', icon: Truck },
@@ -267,9 +303,7 @@ const date = (value: string) => new Intl.DateTimeFormat(locale.value === 'km' ? 
 
       <template v-else-if="tab === 'audit'"><AdminSecurityCenter initial-section="audit" :light-mode="isLight" @toggle-light="isLight = !isLight" /></template>
 
-      <template v-else-if="tab === 'dashboard'"><AdminCommerceWorkspace section="dashboard" :locale="locale" :light-mode="isLight" :stats="stats" :products="products" :orders="orders" :customers="customers" @navigate="tab = $event" /></template>
-
-      <template v-else-if="tab === 'escrow'"><AdminEscrowDesk :locale="locale" :light-mode="isLight" /></template>
+      <template v-else-if="tab === 'dashboard'"><AdminCommerceWorkspace section="dashboard" :locale="locale" :light-mode="isLight" :stats="stats" :products="products" :orders="orders" :customers="customers" @navigate="tab = $event" @refresh="loadDashboard" /></template>
 
       <template v-else-if="tab === 'products'">
         <div class="admin-actions-row"><p>{{ products.length }} {{ t('admin.products').toLowerCase() }}</p><button class="button button-dark" type="button" @click="openProductForm()"><Plus :size="16" />{{ t('admin.addProduct') }}</button></div>

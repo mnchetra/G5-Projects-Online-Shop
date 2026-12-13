@@ -2,10 +2,11 @@
 import { computed, ref } from 'vue';
 import {
   Activity, ArrowDownRight, ArrowRight, ArrowUpRight, BadgePercent, Banknote, BarChart3,
-  Bell, Boxes, CalendarDays, Check, CheckCircle2, Clock3, CreditCard, Download, FileText,
-  Filter, Package, PackageCheck, Plus, RefreshCw, Search, ShoppingBag, Star, Tag, TrendingUp,
+  Bell, Boxes, CalendarDays, Check, CheckCircle2, Clock, Clock3, CreditCard, Download, ExternalLink, FileText,
+  Filter, Lock, Package, PackageCheck, Plus, RefreshCw, Scale, Search, Send, ShieldCheck, ShoppingBag, Star, Tag, TrendingUp,
   Truck, Users, Wallet, X
 } from 'lucide-vue-next';
+import { api, apiErrorMessage } from '../services/api';
 import {
   demoCategoryRevenue, demoCommerceNotifications, demoCoupons, demoCustomerGrowth,
   demoInventoryMovements, demoPaymentMethods, demoRevenueBreakdown, demoReviews,
@@ -13,18 +14,58 @@ import {
 } from '../data/adminCommerceDemo';
 import type { Product } from '../data/products';
 
-export type CommerceWorkspaceSection = 'dashboard' | 'inventory' | 'sales' | 'payments' | 'discounts' | 'shipping' | 'reviews' | 'notifications' | 'reports' | 'settings';
-type WorkspaceStats = { orders: number; customers: number; products: number; revenue: number };
+export type CommerceWorkspaceSection = 'dashboard' | 'inventory' | 'payments' | 'discounts' | 'shipping' | 'reviews' | 'notifications' | 'reports' | 'settings';
+
+type EscrowRecordItem = {
+  id: string;
+  orderId: string;
+  amount: number | string;
+  status: 'INITIATED' | 'FUNDS_LOCKED' | 'DISPATCHED' | 'RELEASED' | 'DISPUTED' | 'REFUNDED';
+  bakongMd5?: string | null;
+  inspectionDays?: number;
+  autoReleaseAt?: string | null;
+  dispatchedAt?: string | null;
+  releasedAt?: string | null;
+  createdAt: string;
+  order: {
+    orderNumber: string;
+    customerName: string;
+    customerPhone: string;
+    total: number | string;
+    paymentMethod: string;
+    status: string;
+    createdAt: string;
+    items?: { productNameEn: string; productNameKm: string; quantity: number }[];
+  };
+};
+
+type WorkspaceStats = {
+  orders: number;
+  customers: number;
+  products: number;
+  revenue: number;
+  escrowStats?: {
+    total: number;
+    fundsLocked: number;
+    dispatched: number;
+    released: number;
+    disputed: number;
+    totalVolume: number | string;
+  };
+  recentEscrows?: EscrowRecordItem[];
+};
 type WorkspaceProduct = Product & { isActive?: boolean };
 type WorkspaceOrder = { id: string; orderNumber: string; customerName: string; total: number; status: string; createdAt: string; payment?: { status: string; method: string; providerRef?: string | null } | null };
 type WorkspaceCustomer = { id: string; createdAt?: string };
 
 const props = defineProps<{ section: CommerceWorkspaceSection; locale: string; lightMode: boolean; stats: WorkspaceStats; products: WorkspaceProduct[]; orders: WorkspaceOrder[]; customers: WorkspaceCustomer[] }>();
-const emit = defineEmits<{ navigate: [section: 'products' | 'orders' | 'customers'] }>();
+const emit = defineEmits<{ navigate: [section: 'products' | 'orders' | 'customers']; refresh: [] }>();
 const search = ref('');
 const range = ref('7 days');
 const inventoryFilter = ref('all');
 const paymentFilter = ref('all');
+const salesCategoryFilter = ref('all');
+const salesPaymentFilter = ref('all');
 const reviewFilter = ref('all');
 const reviewRating = ref('all');
 const notifications = ref(demoCommerceNotifications.map((item) => ({ ...item })));
@@ -44,7 +85,6 @@ const sectionCopy = computed(() => {
   const copy: Record<CommerceWorkspaceSection, { enTitle: string; kmTitle: string; enDescription: string; kmDescription: string; badge: string }> = {
     dashboard: { enTitle: 'Store dashboard', kmTitle: 'ផ្ទាំងគ្រប់គ្រងហាង', enDescription: 'A live view of store operations with clearly marked sample analytics.', kmDescription: 'ទិដ្ឋភាពប្រតិបត្តិការហាង និងទិន្នន័យវិភាគសាកល្បងដែលបានសម្គាល់ច្បាស់។', badge: 'LIVE TOTALS · SAMPLE TRENDS' },
     inventory: { enTitle: 'Inventory', kmTitle: 'សារពើភ័ណ្ឌ', enDescription: 'Current catalog stock is live. Movement history below is sample data.', kmDescription: 'ស្តុកទំនិញបច្ចុប្បន្នជាទិន្នន័យផ្ទាល់។ ប្រវត្តិចលនាស្តុកជាទិន្នន័យសាកល្បង។', badge: 'LIVE CATALOG · SAMPLE HISTORY' },
-    sales: { enTitle: 'Sales & revenue', kmTitle: 'ការលក់ និងចំណូល', enDescription: 'Revenue breakdown and trend charts use clearly labeled sample analytics.', kmDescription: 'ការបែងចែកចំណូល និងក្រាបប្រើទិន្នន័យសាកល្បងដែលបានសម្គាល់។', badge: 'SAMPLE ANALYTICS' },
     payments: { enTitle: 'Payments', kmTitle: 'ការទូទាត់', enDescription: 'Order payment status from the store API. COD and dynamic Bakong KHQR are supported.', kmDescription: 'ស្ថានភាពទូទាត់តាម API ហាង។ គាំទ្រ COD និង Bakong KHQR ថ្មីតាមការបញ្ជាទិញ។', badge: 'LIVE ORDERS · COD + KHQR' },
     discounts: { enTitle: 'Discounts & coupons', kmTitle: 'ការបញ្ចុះតម្លៃ និងគូប៉ុង', enDescription: 'Coupon examples and changes are stored in this page only.', kmDescription: 'គូប៉ុង និងការកែប្រែត្រូវបានរក្សាទុកតែក្នុងទំព័រនេះប៉ុណ្ណោះ។', badge: 'SAMPLE DATA' },
     shipping: { enTitle: 'Shipping', kmTitle: 'ការដឹកជញ្ជូន', enDescription: 'Carrier names and tracking records are sample fulfillment data.', kmDescription: 'ឈ្មោះក្រុមហ៊ុនដឹកជញ្ជូន និងលេខតាមដានជាទិន្នន័យសាកល្បង។', badge: 'SAMPLE DATA' },
@@ -85,6 +125,127 @@ const metricCards = computed(() => [
   { label: isKhmer.value ? 'ស្តុកទាប' : 'Low stock', value: String(lowStockProducts.value.length), detail: isKhmer.value ? `ក្រោម ${minStock.value} ឯកតា` : `At or below ${minStock.value} units`, icon: Package, tone: lowStockProducts.value.length ? 'gold' : 'green', live: true },
   { label: isKhmer.value ? 'អស់ស្តុក' : 'Out of stock', value: String(outOfStockProducts.value.length), detail: isKhmer.value ? 'សូមពិនិត្យសារពើភ័ណ្ឌ' : 'Review inventory', icon: PackageCheck, tone: outOfStockProducts.value.length ? 'red' : 'green', live: true }
 ]);
+
+const escrowSummary = computed(() => {
+  const stats = props.stats.escrowStats;
+  return [
+    {
+      label: isKhmer.value ? 'ទំហំប្រាក់ ESCROW' : 'TOTAL ESCROW VOLUME',
+      value: stats?.total ?? 0,
+      sub: stats?.totalVolume ? money(Number(stats.totalVolume)) : money(0),
+      detail: isKhmer.value ? 'កិច្ចសន្យាទាំងអស់' : 'All time agreements',
+      icon: ShieldCheck,
+      tone: 'gold'
+    },
+    {
+      label: isKhmer.value ? 'ប្រាក់បានទប់ទុក' : 'FUNDS LOCKED',
+      value: stats?.fundsLocked ?? 0,
+      sub: isKhmer.value ? 'រង់ចាំដឹកជញ្ជូន' : 'Awaiting dispatch',
+      detail: isKhmer.value ? 'បានទប់ក្នុងប្រព័ន្ធ' : 'Marked held in database',
+      icon: Lock,
+      tone: 'green'
+    },
+    {
+      label: isKhmer.value ? 'កំពុងត្រួតពិនិត្យ' : 'IN INSPECTION',
+      value: stats?.dispatched ?? 0,
+      sub: isKhmer.value ? 'កំពុងដឹកជញ្ជូន' : 'Out for delivery',
+      detail: isKhmer.value ? 'រង់ចាំអ្នកទិញបញ្ជាក់' : 'Awaiting buyer release',
+      icon: Clock,
+      tone: 'blue'
+    },
+    {
+      label: isKhmer.value ? 'មានទំនាស់' : 'IN DISPUTE',
+      value: stats?.disputed ?? 0,
+      sub: isKhmer.value ? 'ត្រូវការដោះស្រាយ' : 'Dispute filed',
+      detail: isKhmer.value ? 'ត្រូវការចំណាត់ការ' : 'Action required',
+      icon: Scale,
+      tone: 'red'
+    },
+    {
+      label: isKhmer.value ? 'បានបញ្ចេញប្រាក់' : 'RELEASED STATUS',
+      value: stats?.released ?? 0,
+      sub: isKhmer.value ? 'ជោគជ័យ' : 'Completed',
+      detail: isKhmer.value ? 'ដឹកជញ្ជូនរួចរាល់' : 'Marked released; no payout',
+      icon: CheckCircle2,
+      tone: 'purple'
+    }
+  ];
+});
+
+const escrowFilter = ref('all');
+const escrowSearch = ref('');
+const escrowActionBusy = ref(false);
+const showDispatchModal = ref(false);
+const showResolveModal = ref(false);
+const selectedEscrow = ref<EscrowRecordItem | null>(null);
+const dispatchInspectionDays = ref(3);
+const disputeResolution = ref<'RELEASE_TO_SELLER' | 'REFUND_TO_BUYER'>('RELEASE_TO_SELLER');
+const disputeNotes = ref('');
+
+const filteredEscrows = computed(() => {
+  const list = props.stats.recentEscrows ?? [];
+  return list.filter((e) => {
+    const matchesFilter = escrowFilter.value === 'all' || e.status === escrowFilter.value;
+    const q = escrowSearch.value.trim().toLowerCase();
+    if (!q) return matchesFilter;
+    const matchesSearch =
+      e.order.orderNumber.toLowerCase().includes(q) ||
+      e.order.customerName.toLowerCase().includes(q) ||
+      (e.order.customerPhone && e.order.customerPhone.includes(q)) ||
+      (e.bakongMd5 && e.bakongMd5.toLowerCase().includes(q));
+    return matchesFilter && matchesSearch;
+  });
+});
+
+const formatEscrowDate = (val?: string) => (val ? new Date(val).toLocaleDateString(isKhmer.value ? 'km-KH' : 'en-US') : '—');
+
+function openDispatchModal(escrow: EscrowRecordItem) {
+  selectedEscrow.value = escrow;
+  dispatchInspectionDays.value = escrow.inspectionDays || 3;
+  showDispatchModal.value = true;
+}
+
+function openResolveModal(escrow: EscrowRecordItem) {
+  selectedEscrow.value = escrow;
+  disputeResolution.value = 'RELEASE_TO_SELLER';
+  disputeNotes.value = '';
+  showResolveModal.value = true;
+}
+
+async function confirmDispatch() {
+  if (!selectedEscrow.value) return;
+  escrowActionBusy.value = true;
+  try {
+    await api.post(`/admin/escrows/${encodeURIComponent(selectedEscrow.value.order.orderNumber)}/dispatch`, {
+      inspectionDays: Number(dispatchInspectionDays.value)
+    });
+    notify(isKhmer.value ? 'ការបញ្ជាទិញត្រូវបានសម្គាល់ថាបានដឹកជញ្ជូន!' : 'Order marked as dispatched! Inspection window opened.');
+    showDispatchModal.value = false;
+    emit('refresh');
+  } catch (err) {
+    notify(apiErrorMessage(err));
+  } finally {
+    escrowActionBusy.value = false;
+  }
+}
+
+async function confirmResolve() {
+  if (!selectedEscrow.value) return;
+  escrowActionBusy.value = true;
+  try {
+    await api.post(`/admin/escrows/${encodeURIComponent(selectedEscrow.value.order.orderNumber)}/resolve`, {
+      resolution: disputeResolution.value,
+      notes: disputeNotes.value.trim() || 'Arbitrated by administrator'
+    });
+    notify(isKhmer.value ? 'ទំនាស់ត្រូវបានដោះស្រាយរួចរាល់!' : 'Dispute resolved successfully!');
+    showResolveModal.value = false;
+    emit('refresh');
+  } catch (err) {
+    notify(apiErrorMessage(err));
+  } finally {
+    escrowActionBusy.value = false;
+  }
+}
 
 function notify(message: string) {
   toastMessage.value = message;
@@ -133,12 +294,236 @@ function exportSampleReport(reportName: string) {
 
 <template>
   <section class="commerce-workspace" :class="{ 'commerce-light': lightMode }">
-    <header class="workspace-heading"><div><span class="workspace-kicker">{{ section === 'dashboard' ? (isKhmer ? 'ប្រតិបត្តិការហាង' : 'STORE OPERATIONS') : (isKhmer ? 'ការគ្រប់គ្រងហាង' : 'COMMERCE MANAGEMENT') }}</span><h2>{{ title }}</h2><p>{{ description }}</p></div><div class="workspace-heading-actions"><span class="data-origin"><i></i>{{ sectionCopy.badge }}</span><select v-if="section === 'dashboard' || section === 'sales'" v-model="range" aria-label="Analytics date range"><option>7 days</option><option>30 days</option><option>90 days</option></select><button v-if="section === 'dashboard'" class="workspace-icon-button" type="button" aria-label="Refresh sample analytics" @click="notify('Dashboard refreshed')"><RefreshCw :size="15" /></button></div></header>
+    <header class="workspace-heading"><div><span class="workspace-kicker">{{ section === 'dashboard' ? (isKhmer ? 'ប្រតិបត្តិការហាង' : 'STORE OPERATIONS') : (isKhmer ? 'ការគ្រប់គ្រងហាង' : 'COMMERCE MANAGEMENT') }}</span><h2>{{ title }}</h2><p>{{ description }}</p></div><div class="workspace-heading-actions"><span class="data-origin"><i></i>{{ sectionCopy.badge }}</span><select v-if="section === 'dashboard'" v-model="range" aria-label="Analytics date range"><option>7 days</option><option>30 days</option><option>90 days</option></select><button v-if="section === 'dashboard'" class="workspace-icon-button" type="button" aria-label="Refresh sample analytics" @click="notify('Dashboard refreshed')"><RefreshCw :size="15" /></button></div></header>
     <Transition name="workspace-toast"><div v-if="toastMessage" class="workspace-toast" role="status"><Check :size="14" />{{ toastMessage }}</div></Transition>
 
     <template v-if="section === 'dashboard'">
       <div class="commerce-metrics"><article v-for="metric in metricCards" :key="metric.label" class="commerce-metric" :class="`tone-${metric.tone}`"><div><span>{{ metric.label }}</span><component :is="metric.icon" :size="16" /></div><strong>{{ metric.value }}</strong><small><i v-if="metric.live"></i><span>{{ metric.detail }}</span><em v-if="!metric.live">SAMPLE</em></small></article></div>
-      <div class="dashboard-charts"><section class="commerce-panel sales-panel"><header class="commerce-panel-heading"><div><h3>{{ isKhmer ? 'និន្នាការការលក់ និងការបញ្ជាទិញ' : 'Sales & order trend' }}</h3><p>{{ range }} · {{ isKhmer ? 'ក្រាបសាកល្បង' : 'Sample analytics' }}</p></div><div class="chart-legend"><span><i class="legend-revenue"></i>{{ isKhmer ? 'ការលក់' : 'Sales' }}</span><span><i class="legend-orders"></i>{{ isKhmer ? 'ការបញ្ជាទិញ' : 'Orders' }}</span></div></header><div class="sales-chart"><div class="chart-y-labels"><span>$1.5k</span><span>$1k</span><span>$500</span><span>$0</span></div><div class="chart-columns"><div v-for="point in demoSalesTrend" :key="point.day" class="sales-column"><div class="sales-bars"><span class="revenue-bar" :style="{ height: `${point.sales / maxSales * 100}%` }" :title="money(point.sales)"></span><span class="orders-bar" :style="{ height: `${point.orders / 40 * 100}%` }" :title="`${point.orders} orders`"></span></div><small>{{ point.day }}</small></div></div></div></section><section class="commerce-panel category-panel"><header class="commerce-panel-heading"><div><h3>{{ isKhmer ? 'ចំណូលតាមប្រភេទ' : 'Revenue by category' }}</h3><p>{{ isKhmer ? 'ចំណែកនៃចំណូលសាកល្បង' : 'Share of sample revenue' }}</p></div><Tag :size="16" /></header><div class="category-bars"><div v-for="category in demoCategoryRevenue" :key="category.name" class="category-bar-row"><div><span>{{ category.name }}</span><strong>{{ category.value }}%</strong></div><div class="category-track"><i :class="`category-${category.color}`" :style="{ width: `${category.value}%` }"></i></div><small>{{ money(category.amount) }}</small></div></div></section></div>
+
+      <!-- Escrow Delivery Operations & Live History Panel (MOVED UP ONE GRID - right under metrics) -->
+      <section class="commerce-panel escrow-dashboard-panel">
+        <header class="commerce-panel-heading">
+          <div>
+            <div class="escrow-badge-row">
+              <span class="escrow-demo-badge"><ShieldCheck :size="12" /> {{ isKhmer ? 'សេវាធានាប្រាក់ និងការដឹកជញ្ជូន Escrow' : 'BAKONG ESCROW & DELIVERY SERVICE' }}</span>
+              <span class="sample-chip">{{ isKhmer ? 'ទិន្នន័យផ្ទាល់ពីប្រព័ន្ធ' : 'LIVE DELIVERY AUDIT' }}</span>
+            </div>
+            <h3>{{ isKhmer ? 'ប្រវត្តិនៃការដឹកជញ្ជូន និងការទប់ប្រាក់ Escrow' : 'Escrow Delivery & Custody History' }}</h3>
+            <p>{{ isKhmer ? 'តាមដានការទប់ប្រាក់ កាលកំណត់ត្រួតពិនិត្យរបស់អ្នកទិញ និងស្ថានភាពដឹកជញ្ជូនជាក់ស្តែង។' : 'Live order holds, dispatch countdowns, buyer inspection windows, and release history.' }}</p>
+          </div>
+          <div class="escrow-header-actions">
+            <button type="button" class="workspace-button" :disabled="escrowActionBusy" @click="emit('refresh')">
+              <RefreshCw :size="13" :class="{ 'spin-icon': escrowActionBusy }" /> {{ isKhmer ? 'ផ្ទុកឡើងវិញ' : 'Refresh' }}
+            </button>
+          </div>
+        </header>
+
+        <!-- 5 KPI Escrow Summary Cards matching Desk -->
+        <div class="escrow-kpi-grid">
+          <article v-for="item in escrowSummary" :key="item.label" class="escrow-kpi-card" :class="`tone-${item.tone}`">
+            <div class="escrow-kpi-header">
+              <span class="escrow-kpi-title"><component :is="item.icon" :size="13" /> {{ item.label }}</span>
+              <span class="escrow-kpi-sub">{{ item.sub }}</span>
+            </div>
+            <strong class="escrow-kpi-num">{{ item.value }}</strong>
+            <small class="escrow-kpi-detail">{{ item.detail }}</small>
+          </article>
+        </div>
+
+        <!-- Filter pills & Search toolbar -->
+        <div class="escrow-controls-bar">
+          <div class="escrow-filter-pills">
+            <button
+              v-for="pill in [
+                { id: 'all', label: isKhmer ? 'ទាំងអស់' : 'All Escrows' },
+                { id: 'INITIATED', label: 'INITIATED' },
+                { id: 'FUNDS_LOCKED', label: 'FUNDS_LOCKED' },
+                { id: 'DISPATCHED', label: 'DISPATCHED' },
+                { id: 'RELEASED', label: 'RELEASED' },
+                { id: 'DISPUTED', label: 'DISPUTED' },
+                { id: 'REFUNDED', label: 'REFUNDED' }
+              ]"
+              :key="pill.id"
+              type="button"
+              class="escrow-pill-btn"
+              :class="{ active: escrowFilter === pill.id }"
+              @click="escrowFilter = pill.id"
+            >
+              {{ pill.label }}
+            </button>
+          </div>
+          <div class="escrow-search-box">
+            <Search :size="13" />
+            <input
+              v-model="escrowSearch"
+              type="text"
+              :placeholder="isKhmer ? 'ស្វែងរកតាមលេខកូដ, លេខទូរស័ព្ទ, hash...' : 'Filter by Order #, phone, hash...'"
+            />
+          </div>
+        </div>
+
+        <!-- Escrow Delivery Records Table -->
+        <div class="table-scroll escrow-table-wrap">
+          <table class="commerce-table escrow-dash-table">
+            <thead>
+              <tr>
+                <th>{{ isKhmer ? 'លេខបញ្ជាទិញ' : 'ORDER NUMBER' }}</th>
+                <th>{{ isKhmer ? 'អតិថិជន' : 'CUSTOMER' }}</th>
+                <th>{{ isKhmer ? 'ចំនួនទឹកប្រាក់' : 'AMOUNT' }}</th>
+                <th>{{ isKhmer ? 'ស្ថានភាព ESCROW' : 'ESCROW STATUS' }}</th>
+                <th>BAKONG MD5</th>
+                <th>{{ isKhmer ? 'វិធីទូទាត់' : 'PAYMENT METHOD' }}</th>
+                <th>{{ isKhmer ? 'កាលបរិច្ឆេទ' : 'CREATED' }}</th>
+                <th class="text-right">{{ isKhmer ? 'សកម្មភាព' : 'ACTIONS' }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="e in filteredEscrows" :key="e.id">
+                <td>
+                  <strong>{{ e.order.orderNumber }}</strong>
+                  <small>{{ e.order.items?.length || 1 }} {{ isKhmer ? 'ទំនិញ' : 'items' }}</small>
+                </td>
+                <td>
+                  <span>{{ e.order.customerName }}</span>
+                  <small class="text-muted">{{ e.order.customerPhone || '—' }}</small>
+                </td>
+                <td>
+                  <strong>{{ money(Number(e.amount)) }}</strong>
+                </td>
+                <td>
+                  <span class="escrow-status-pill" :class="`status-${e.status.toLowerCase()}`">
+                    <i></i> {{ e.status }}
+                  </span>
+                </td>
+                <td>
+                  <code v-if="e.bakongMd5" class="code-sm">{{ e.bakongMd5.slice(0, 10) }}...</code>
+                  <span v-else class="text-muted">—</span>
+                </td>
+                <td>
+                  <span>{{ e.order.paymentMethod.replace(/_/g, ' ') }}</span>
+                </td>
+                <td>
+                  <span class="date-sm">{{ formatEscrowDate(e.createdAt) }}</span>
+                </td>
+                <td class="text-right">
+                  <div class="escrow-row-actions">
+                    <button
+                      v-if="e.status === 'FUNDS_LOCKED'"
+                      type="button"
+                      class="btn-dash-action btn-dash-manage"
+                      title="Dispatch order and start buyer inspection window"
+                      @click="openDispatchModal(e)"
+                    >
+                      <Send :size="11" /> Dispatch
+                    </button>
+                    <button
+                      v-else-if="e.status === 'DISPUTED'"
+                      type="button"
+                      class="btn-dash-action btn-dash-dispute"
+                      title="Arbitrate dispute"
+                      @click="openResolveModal(e)"
+                    >
+                      <Scale :size="11" /> Arbitrate
+                    </button>
+                    <RouterLink :to="'/escrow/' + e.order.orderNumber" target="_blank" class="btn-dash-action" title="View escrow vault tracker">
+                      <ExternalLink :size="11" /> Vault
+                    </RouterLink>
+                  </div>
+                </td>
+              </tr>
+              <tr v-if="!filteredEscrows.length">
+                <td colspan="8" class="empty-row">
+                  {{ isKhmer ? 'មិនមានកំណត់ត្រា Escrow ត្រូវនឹងតម្រងនេះទេ។' : 'No escrow records found matching criteria.' }}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Revenue Breakdown Strip (integrated from Sales & Revenue) -->
+      <section class="commerce-panel revenue-breakdown-panel">
+        <header class="commerce-panel-heading">
+          <div>
+            <div class="revenue-heading-badge">
+              <span class="sample-chip">{{ isKhmer ? 'ចំណូល និងការទូទាត់' : 'REVENUE & SETTLEMENTS' }}</span>
+            </div>
+            <h3>{{ isKhmer ? 'ការបែងចែកចំណូល និងការទូទាត់សរុប' : 'Revenue Breakdown & Net Settlements' }}</h3>
+            <p>{{ isKhmer ? 'ចំណូលសរុប ការបញ្ចុះតម្លៃ ការសងប្រាក់ត្រឡប់ និងចំណូលសុទ្ធ។' : 'Gross sales volume, active coupon discounts, processed refunds, shipping fees, and net revenue.' }}</p>
+          </div>
+        </header>
+        <div class="revenue-summary-grid">
+          <article v-for="item in demoRevenueBreakdown" :key="item.label" class="revenue-summary-item" :class="{ 'revenue-net': item.label === 'Net revenue' }">
+            <span>{{ isKhmer ? (item.label === 'Gross revenue' ? 'ចំណូលសរុប' : item.label === 'Discounts' ? 'ការបញ្ចុះតម្លៃ' : item.label === 'Refunds' ? 'ការសងប្រាក់' : item.label === 'Shipping fees' ? 'ថ្លៃដឹកជញ្ជូន' : 'ចំណូលសុទ្ធ') : item.label }}</span>
+            <strong :class="item.amount < 0 ? 'negative-amount' : ''">{{ money(item.amount) }}</strong>
+            <small>{{ item.change }}</small>
+          </article>
+        </div>
+      </section>
+
+      <!-- Dashboard Charts placed below the Escrow and Revenue Breakdown panels -->
+      <div class="dashboard-charts">
+        <section class="commerce-panel sales-panel">
+          <header class="commerce-panel-heading">
+            <div>
+              <h3>{{ isKhmer ? 'និន្នាការការលក់ និងការបញ្ជាទិញ' : 'Sales & order trend' }}</h3>
+              <p>{{ range }} · {{ isKhmer ? 'ក្រាបសាកល្បង' : 'Sample analytics' }}</p>
+            </div>
+            <div class="sales-panel-top-controls">
+              <div class="sales-filters">
+                <select v-model="salesCategoryFilter" aria-label="Filter revenue by category">
+                  <option value="all">{{ isKhmer ? 'គ្រប់ប្រភេទ' : 'All categories' }}</option>
+                  <option value="Home & living">Home & living</option>
+                  <option value="Accessories">Accessories</option>
+                  <option value="Beauty & care">Beauty & care</option>
+                </select>
+                <select v-model="salesPaymentFilter" aria-label="Filter revenue by payment method">
+                  <option value="all">{{ isKhmer ? 'គ្រប់វិធីទូទាត់' : 'All payment methods' }}</option>
+                  <option value="Cash on delivery">Cash on delivery</option>
+                  <option value="Bakong KHQR">Bakong KHQR</option>
+                </select>
+              </div>
+              <div class="chart-legend">
+                <span><i class="legend-revenue"></i>{{ isKhmer ? 'ការលក់' : 'Sales' }}</span>
+                <span><i class="legend-orders"></i>{{ isKhmer ? 'ការបញ្ជាទិញ' : 'Orders' }}</span>
+              </div>
+            </div>
+          </header>
+          <div class="sales-chart">
+            <div class="chart-y-labels"><span>$1.5k</span><span>$1k</span><span>$500</span><span>$0</span></div>
+            <div class="chart-columns">
+              <div v-for="point in demoSalesTrend" :key="point.day" class="sales-column">
+                <div class="sales-bars">
+                  <span class="revenue-bar" :style="{ height: `${point.sales / maxSales * 100}%` }" :title="money(point.sales)"></span>
+                  <span class="orders-bar" :style="{ height: `${point.orders / 40 * 100}%` }" :title="`${point.orders} orders`"></span>
+                </div>
+                <small>{{ point.day }}</small>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section class="commerce-panel category-panel">
+          <header class="commerce-panel-heading">
+            <div>
+              <h3>{{ isKhmer ? 'ចំណូលតាមប្រភេទ' : 'Revenue by category' }}</h3>
+              <p>{{ isKhmer ? 'ចំណែកនៃចំណូលសាកល្បង' : 'Share of sample revenue' }}</p>
+            </div>
+            <Tag :size="16" />
+          </header>
+          <div class="category-bars">
+            <div v-for="category in demoCategoryRevenue" :key="category.name" class="category-bar-row">
+              <div>
+                <span>{{ category.name }}</span>
+                <strong>{{ category.value }}%</strong>
+              </div>
+              <div class="category-track">
+                <i :class="`category-${category.color}`" :style="{ width: `${category.value}%` }"></i>
+              </div>
+              <small>{{ money(category.amount) }}</small>
+            </div>
+          </div>
+        </section>
+      </div>
       <div class="dashboard-bottom"><section class="commerce-panel top-products-panel"><header class="commerce-panel-heading"><div><h3>{{ isKhmer ? 'ទំនិញលក់ដាច់' : 'Top-selling products' }}</h3><p>{{ isKhmer ? 'ចំនួនលក់ និងចំណូល · សាកល្បង' : 'Units sold & revenue · sample' }}</p></div><button type="button" class="workspace-link" @click="emit('navigate', 'products')">{{ isKhmer ? 'ទំនិញទាំងអស់' : 'All products' }} <ArrowRight :size="13" /></button></header><div class="top-product-list"><article v-for="(product, index) in demoTopProducts" :key="product.sku" class="top-product-row"><span class="product-rank">0{{ index + 1 }}</span><img :src="`https://images.unsplash.com/${product.image}?auto=format&fit=crop&w=100&q=75`" :alt="isKhmer ? product.nameKm : product.nameEn" /><div><strong>{{ isKhmer ? product.nameKm : product.nameEn }}</strong><small>{{ product.sku }} · {{ product.units }} {{ isKhmer ? 'បានលក់' : 'sold' }}</small></div><b>{{ money(product.revenue) }}</b></article></div></section><div class="side-analytics"><section class="commerce-panel customer-growth-panel"><header class="commerce-panel-heading"><div><h3>{{ isKhmer ? 'កំណើនអតិថិជន' : 'Customer growth' }}</h3><p>{{ isKhmer ? 'អតិថិជនថ្មី · សាកល្បង' : 'New customers · sample' }}</p></div><Users :size="16" /></header><div class="growth-chart"><div v-for="point in demoCustomerGrowth" :key="point.month" class="growth-column"><i :style="{ height: `${point.customers / maxGrowth * 100}%` }"></i><small>{{ point.month }}</small></div></div></section><section class="commerce-panel payment-mix-panel"><header class="commerce-panel-heading"><div><h3>{{ isKhmer ? 'វិធីទូទាត់' : 'Payment methods' }}</h3><p>{{ isKhmer ? 'ការបែងចែកសាកល្បង' : 'Sample distribution' }}</p></div><CreditCard :size="16" /></header><div v-for="method in demoPaymentMethods" :key="method.name" class="payment-mix-row"><span><i :class="`category-${method.color}`"></i>{{ method.name }}</span><strong>{{ method.value }}%</strong></div></section></div></div>
       <div class="dashboard-footer-note"><Activity :size="13" />{{ isKhmer ? 'ចំនួនសរុបពីហាងទាញចេញពី API។ ក្រាប និងទិន្នន័យដែលមានស្លាក SAMPLE ជាឧទាហរណ៍ប៉ុណ្ណោះ។' : 'Store totals come from the live API. Charts and figures marked SAMPLE are illustrative only.' }}</div>
     </template>
@@ -147,12 +532,6 @@ function exportSampleReport(reportName: string) {
       <div class="inventory-kpis"><article><span>{{ isKhmer ? 'ទំនិញសរុប' : 'Catalog items' }}</span><strong>{{ products.length }}</strong></article><article><span>{{ isKhmer ? 'ស្តុកទាប' : 'Low stock' }}</span><strong class="warning-value">{{ lowStockProducts.length }}</strong></article><article><span>{{ isKhmer ? 'អស់ស្តុក' : 'Out of stock' }}</span><strong class="critical-value">{{ outOfStockProducts.length }}</strong></article><label><span>{{ isKhmer ? 'កម្រិតស្តុកទាប' : 'Low-stock threshold' }}</span><input v-model.number="minStock" type="number" min="1" max="100" /></label></div>
       <section class="commerce-panel module-table-panel"><header class="commerce-panel-heading"><div><h3>{{ isKhmer ? 'ស្តុកបច្ចុប្បន្ន' : 'Current stock' }}</h3><p>{{ isKhmer ? 'ទិន្នន័យកាតាឡុកផ្ទាល់' : 'Live catalog values' }}</p></div><button class="workspace-button" type="button" @click="emit('navigate', 'products')"><Boxes :size="14" />{{ isKhmer ? 'កែទំនិញ' : 'Edit products' }}</button></header><div class="module-toolbar"><label><Search :size="14" /><input v-model="search" :placeholder="isKhmer ? 'ស្វែងរកទំនិញ...' : 'Search products...'" /></label><select v-model="inventoryFilter" aria-label="Filter inventory"><option value="all">{{ isKhmer ? 'ស្តុកទាំងអស់' : 'All stock' }}</option><option value="low">{{ isKhmer ? 'ស្តុកទាប' : 'Low stock' }}</option><option value="out">{{ isKhmer ? 'អស់ស្តុក' : 'Out of stock' }}</option><option value="healthy">{{ isKhmer ? 'ស្តុកគ្រប់គ្រាន់' : 'Healthy stock' }}</option></select></div><div class="table-scroll"><table class="commerce-table"><thead><tr><th>{{ isKhmer ? 'ទំនិញ' : 'Product' }}</th><th>SKU</th><th>{{ isKhmer ? 'ប្រភេទ' : 'Category' }}</th><th>{{ isKhmer ? 'តម្លៃ' : 'Price' }}</th><th>{{ isKhmer ? 'ស្តុក' : 'On hand' }}</th><th>{{ isKhmer ? 'ស្ថានភាព' : 'Status' }}</th></tr></thead><tbody><tr v-for="product in filteredInventory" :key="product.id"><td><div class="module-product-cell"><img v-if="product.images[0]" :src="product.images[0]" :alt="''" /><span><strong>{{ isKhmer ? product.nameKm : product.nameEn }}</strong><small>{{ product.isActive === false ? (isKhmer ? 'បានបិទ' : 'Inactive') : (isKhmer ? 'សកម្ម' : 'Active') }}</small></span></div></td><td class="code-cell">{{ product.sku }}</td><td>{{ product.category }}</td><td>{{ money(product.price) }}</td><td><strong>{{ product.stock }}</strong></td><td><span class="inventory-state" :class="product.stock <= 0 ? 'critical' : product.stock <= minStock ? 'warning' : 'healthy'"><i></i>{{ product.stock <= 0 ? (isKhmer ? 'អស់ស្តុក' : 'Out of stock') : product.stock <= minStock ? (isKhmer ? 'ស្តុកទាប' : 'Low stock') : (isKhmer ? 'គ្រប់គ្រាន់' : 'In stock') }}</span></td></tr><tr v-if="!filteredInventory.length"><td colspan="6" class="empty-row">{{ isKhmer ? 'មិនមានទំនិញដែលត្រូវគ្នាទេ។' : 'No matching products.' }}</td></tr></tbody></table></div></section>
       <section class="commerce-panel module-table-panel movement-panel"><header class="commerce-panel-heading"><div><h3>{{ isKhmer ? 'ចលនាស្តុកថ្មីៗ' : 'Recent stock movements' }}</h3><p>{{ isKhmer ? 'ប្រវត្តិសាកល្បង · មិនបានរក្សាទុកនៅម៉ាស៊ីនមេ' : 'Sample history · not persisted to the server' }}</p></div><span class="sample-chip">SAMPLE</span></header><div class="table-scroll"><table class="commerce-table"><thead><tr><th>{{ isKhmer ? 'ទំនិញ' : 'Product' }}</th><th>{{ isKhmer ? 'ការផ្លាស់ប្តូរ' : 'Change' }}</th><th>{{ isKhmer ? 'មូលហេតុ' : 'Reason' }}</th><th>{{ isKhmer ? 'អ្នកធ្វើ' : 'Actor' }}</th><th>{{ isKhmer ? 'ពេលវេលា' : 'Time' }}</th></tr></thead><tbody><tr v-for="movement in demoInventoryMovements" :key="movement.id"><td><strong>{{ movement.product }}</strong><small>{{ movement.sku }}</small></td><td><span class="movement-change" :class="movement.change > 0 ? 'positive' : 'negative'">{{ movement.change > 0 ? '+' : '' }}{{ movement.change }}</span></td><td>{{ movement.reason }}</td><td>{{ movement.actor }}</td><td>{{ movement.time }}</td></tr></tbody></table></div></section>
-    </template>
-
-    <template v-else-if="section === 'sales'">
-      <div class="revenue-summary-grid"><article v-for="item in demoRevenueBreakdown" :key="item.label" class="revenue-summary-item" :class="{ 'revenue-net': item.label === 'Net revenue' }"><span>{{ item.label }}</span><strong :class="item.amount < 0 ? 'negative-amount' : ''">{{ money(item.amount) }}</strong><small>{{ item.change }}</small></article></div>
-      <div class="commerce-panel sales-panel analytics-sales"><header class="commerce-panel-heading"><div><h3>{{ isKhmer ? 'ការលក់តាមពេលវេលា' : 'Sales over time' }}</h3><p>{{ range }} · {{ isKhmer ? 'ទិន្នន័យសាកល្បង' : 'Sample analytics' }}</p></div><div class="sales-filters"><select aria-label="Filter revenue by category"><option>{{ isKhmer ? 'គ្រប់ប្រភេទ' : 'All categories' }}</option><option>Home & living</option><option>Accessories</option><option>Beauty & care</option></select><select aria-label="Filter revenue by payment method"><option>{{ isKhmer ? 'គ្រប់វិធីទូទាត់' : 'All payment methods' }}</option><option>Cash on delivery</option><option>Bank transfer · sample</option></select></div></header><div class="sales-chart large-chart"><div class="chart-y-labels"><span>$1.5k</span><span>$1k</span><span>$500</span><span>$0</span></div><div class="chart-columns"><div v-for="point in demoSalesTrend" :key="point.day" class="sales-column"><div class="sales-bars"><span class="revenue-bar" :style="{ height: `${point.sales / maxSales * 100}%` }"></span><span class="orders-bar" :style="{ height: `${point.orders / 40 * 100}%` }"></span></div><small>{{ point.day }}</small></div></div></div></div>
-      <div class="dashboard-charts sales-insights"><section class="commerce-panel category-panel"><header class="commerce-panel-heading"><div><h3>{{ isKhmer ? 'ចំណូលតាមប្រភេទ' : 'Revenue by category' }}</h3><p>Gross sales · sample</p></div></header><div class="category-bars"><div v-for="category in demoCategoryRevenue" :key="category.name" class="category-bar-row"><div><span>{{ category.name }}</span><strong>{{ category.value }}%</strong></div><div class="category-track"><i :class="`category-${category.color}`" :style="{ width: `${category.value}%` }"></i></div><small>{{ money(category.amount) }}</small></div></div></section><section class="commerce-panel category-panel"><header class="commerce-panel-heading"><div><h3>{{ isKhmer ? 'ការទូទាត់តាមវិធី' : 'Payment method mix' }}</h3><p>Share of sample transactions</p></div><CreditCard :size="16" /></header><div v-for="method in demoPaymentMethods" :key="method.name" class="payment-mix-row"><span><i :class="`category-${method.color}`"></i>{{ method.name }}</span><strong>{{ method.value }}%</strong></div></section></div>
     </template>
 
     <template v-else-if="section === 'payments'">
@@ -191,6 +570,68 @@ function exportSampleReport(reportName: string) {
     </template>
 
     <div v-if="showCouponForm" class="commerce-modal-backdrop" @click.self="showCouponForm = false"><form class="commerce-modal" @submit.prevent="createCoupon"><header><div><span class="workspace-kicker">SAMPLE COUPON</span><h3>{{ isKhmer ? 'បង្កើតគូប៉ុង' : 'Create coupon' }}</h3></div><button type="button" aria-label="Close" @click="showCouponForm = false"><X :size="17" /></button></header><label>{{ isKhmer ? 'កូដគូប៉ុង' : 'Coupon code' }}<input v-model.trim="couponCode" required maxlength="20" placeholder="e.g. WELCOME10" /></label><div class="coupon-input-row"><label>{{ isKhmer ? 'ប្រភេទបញ្ចុះ' : 'Discount type' }}<select v-model="couponType"><option value="percent">Percentage</option><option value="fixed">Fixed amount</option></select></label><label>{{ isKhmer ? 'តម្លៃ' : 'Value' }}<input v-model="couponValue" type="number" min="1" max="100" required /></label></div><p>{{ isKhmer ? 'គូប៉ុងនេះនឹងត្រូវបានបន្ថែមទៅក្នុងទិន្នន័យសាកល្បងក្នុង browser ប៉ុណ្ណោះ។' : 'This coupon is added to local sample data only.' }}</p><button class="workspace-button workspace-primary" type="submit"><Plus :size="14" />{{ isKhmer ? 'បង្កើតគូប៉ុងសាកល្បង' : 'Create sample coupon' }}</button></form></div>
+
+    <!-- Escrow Dispatch Modal -->
+    <div v-if="showDispatchModal && selectedEscrow" class="commerce-modal-backdrop" @click.self="showDispatchModal = false">
+      <form class="commerce-modal" @submit.prevent="confirmDispatch">
+        <header>
+          <div>
+            <span class="workspace-kicker">DISPATCH ESCROW ORDER</span>
+            <h3>{{ selectedEscrow.order.orderNumber }}</h3>
+          </div>
+          <button type="button" aria-label="Close" @click="showDispatchModal = false"><X :size="17" /></button>
+        </header>
+        <p>
+          {{ isKhmer ? 'អតិថិជន:' : 'Customer:' }} <strong>{{ selectedEscrow.order.customerName }}</strong> ({{ selectedEscrow.order.customerPhone || '—' }})<br />
+          {{ isKhmer ? 'ចំនួនប្រាក់ Escrow:' : 'Hold Amount:' }} <strong>{{ money(Number(selectedEscrow.amount)) }}</strong>
+        </p>
+        <label>
+          {{ isKhmer ? 'រយៈពេលត្រួតពិនិត្យរបស់អ្នកទិញ (ថ្ងៃ)' : 'Buyer inspection window (days)' }}
+          <input v-model.number="dispatchInspectionDays" type="number" min="1" max="30" required />
+          <small class="text-muted">{{ isKhmer ? 'រាប់ថយក្រោយចាប់ផ្តើមបន្ទាប់ពីការបញ្ជាទិញត្រូវបានសម្គាល់ថាបានដឹកជញ្ជូន។' : 'Countdown begins after order is marked dispatched.' }}</small>
+        </label>
+        <div class="modal-action-buttons">
+          <button type="button" class="workspace-button" @click="showDispatchModal = false">{{ isKhmer ? 'បោះបង់' : 'Cancel' }}</button>
+          <button class="workspace-button workspace-primary" type="submit" :disabled="escrowActionBusy">
+            <Send :size="13" /> {{ escrowActionBusy ? (isKhmer ? 'កំពុងដំណើរការ...' : 'Dispatching...') : (isKhmer ? 'បញ្ជាក់ការដឹកជញ្ជូន' : 'Confirm Dispatch') }}
+          </button>
+        </div>
+      </form>
+    </div>
+
+    <!-- Escrow Resolve Dispute Modal -->
+    <div v-if="showResolveModal && selectedEscrow" class="commerce-modal-backdrop" @click.self="showResolveModal = false">
+      <form class="commerce-modal" @submit.prevent="confirmResolve">
+        <header>
+          <div>
+            <span class="workspace-kicker">ESCROW DISPUTE ARBITRATION</span>
+            <h3>{{ selectedEscrow.order.orderNumber }}</h3>
+          </div>
+          <button type="button" aria-label="Close" @click="showResolveModal = false"><X :size="17" /></button>
+        </header>
+        <p>
+          {{ isKhmer ? 'ចំនួនទឹកប្រាក់សរុប:' : 'Order Total:' }} <strong>{{ money(Number(selectedEscrow.amount)) }}</strong><br />
+          {{ isKhmer ? 'អតិថិជន:' : 'Customer:' }} <strong>{{ selectedEscrow.order.customerName }}</strong>
+        </p>
+        <label>
+          {{ isKhmer ? 'ដំណោះស្រាយទំនាស់' : 'Arbitration Decision' }}
+          <select v-model="disputeResolution" required>
+            <option value="RELEASE_TO_SELLER">{{ isKhmer ? 'បញ្ចេញប្រាក់ទៅអ្នកលក់ (Release to Seller)' : 'Release Funds to Seller (Fulfill payout)' }}</option>
+            <option value="REFUND_TO_BUYER">{{ isKhmer ? 'សងប្រាក់ទៅអ្នកទិញវិញ (Refund to Buyer)' : 'Refund Funds to Buyer (Return payment)' }}</option>
+          </select>
+        </label>
+        <label>
+          {{ isKhmer ? 'កំណត់សម្គាល់ការដោះស្រាយ' : 'Arbitration notes / reason' }}
+          <textarea v-model.trim="disputeNotes" rows="3" :placeholder="isKhmer ? 'បញ្ចូលកំណត់ត្រាភស្តុតាង ឬការស្រាវជ្រាវ...' : 'Enter findings, merchant communication, or evidence review notes...'" required></textarea>
+        </label>
+        <div class="modal-action-buttons">
+          <button type="button" class="workspace-button" @click="showResolveModal = false">{{ isKhmer ? 'បោះបង់' : 'Cancel' }}</button>
+          <button class="workspace-button workspace-primary" type="submit" :disabled="escrowActionBusy">
+            <Scale :size="13" /> {{ escrowActionBusy ? (isKhmer ? 'កំពុងដោះស្រាយ...' : 'Resolving...') : (isKhmer ? 'បញ្ជាក់ការសម្រេច' : 'Confirm Arbitration') }}
+          </button>
+        </div>
+      </form>
+    </div>
   </section>
 </template>
 
@@ -213,6 +654,62 @@ function exportSampleReport(reportName: string) {
 .settings-preview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }.store-settings { padding: 14px; }.store-settings > header { display: flex; align-items: center; gap: 9px; border-bottom: 1px solid var(--cw-border); padding-bottom: 12px; }.settings-icon { display: grid; width: 30px; height: 30px; place-items: center; color: var(--cw-accent); background: var(--cw-raised); }.store-settings > header > div { display: flex; flex-direction: column; gap: 3px; }.store-settings > header strong { color: var(--cw-text); font-size: 9px; }.store-settings > header small { color: var(--cw-muted); font-size: 8px; }.setting-control { display: flex; min-height: 52px; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--cw-border); padding: 8px 0; }.setting-control > span { display: flex; flex-direction: column; gap: 4px; }.setting-control strong { color: var(--cw-text); font-size: 8px; }.setting-control small { color: var(--cw-muted); font-size: 7px; }.setting-control input[type='checkbox'] { width: 16px; height: 16px; accent-color: #83b991; }.setting-control input[type='number'] { width: 58px; height: 29px; border: 1px solid var(--cw-border); border-radius: 3px; padding: 0 6px; color: var(--cw-text); background: var(--cw-bg); font-size: 9px; }.settings-caveat { margin-top: 12px; border-color: #665a37; color: #d8c989; background: #2c281e; }
 .commerce-modal-backdrop { position: fixed; z-index: 40; inset: 0; display: grid; place-items: center; overflow-y: auto; padding: 16px; background: #090d0bd9; }.commerce-modal { width: min(390px, 100%); border: 1px solid var(--cw-border); padding: 18px; color: var(--cw-text); background: #18221c; box-shadow: 0 18px 65px #0008; }.commerce-modal > header { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 15px; }.commerce-modal h3 { margin: 5px 0 0; font-size: 16px; }.commerce-modal header button { display: grid; width: 29px; height: 29px; place-items: center; border: 1px solid var(--cw-border); color: var(--cw-soft); background: transparent; cursor: pointer; }.commerce-modal > label, .coupon-input-row label { display: flex; flex-direction: column; gap: 6px; color: var(--cw-soft); font-size: 8px; }.commerce-modal input, .commerce-modal select { min-height: 35px; border: 1px solid var(--cw-border); border-radius: 3px; padding: 0 8px; color: var(--cw-text); background: var(--cw-bg); font-size: 9px; }.coupon-input-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }.commerce-modal > p { color: var(--cw-muted); font-size: 8px; line-height: 1.5; }
 .workspace-toast { position: fixed; z-index: 90; right: 20px; bottom: 20px; display: flex; align-items: center; gap: 7px; max-width: min(360px, calc(100vw - 30px)); border: 1px solid #4b684e; padding: 10px 13px; color: #c8e2c8; background: #1c3022; box-shadow: 0 8px 22px #0005; font-size: 9px; }.workspace-toast svg { flex: 0 0 auto; }.workspace-toast-enter-active, .workspace-toast-leave-active { transition: opacity .16s ease, transform .16s ease; }.workspace-toast-enter-from, .workspace-toast-leave-to { opacity: 0; transform: translateY(6px); }
+.revenue-breakdown-panel { margin-top: 11px; padding: 14px; }
+.revenue-heading-badge { display: flex; align-items: center; gap: 7px; margin-bottom: 5px; }
+.sales-panel-top-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.escrow-dashboard-panel { margin-top: 11px; padding: 14px; }
+.escrow-badge-row { display: flex; align-items: center; gap: 7px; margin-bottom: 5px; }
+.escrow-demo-badge { display: inline-flex; align-items: center; gap: 5px; border: 1px solid #3c694d; border-radius: 3px; padding: 3px 6px; color: var(--cw-green); font-size: 7.5px; font-weight: 700; letter-spacing: 0.5px; background: #1a2c20; }
+.commerce-light .escrow-demo-badge { background: #eaf5ec; border-color: #8ac39a; color: #216d3a; }
+.escrow-kpi-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 9px; margin: 12px 0 14px; }
+.escrow-kpi-card { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--cw-border); border-radius: 4px; padding: 11px 12px; background: var(--cw-bg); }
+.escrow-kpi-header { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.escrow-kpi-title { display: inline-flex; align-items: center; gap: 5px; color: var(--cw-muted); font-size: 8px; font-weight: 700; letter-spacing: 0.5px; text-transform: uppercase; }
+.escrow-kpi-sub { color: var(--cw-accent); font-size: 8px; font-weight: 600; }
+.escrow-kpi-num { font-size: 19px; font-weight: 700; color: var(--cw-text); margin-top: 4px; }
+.escrow-kpi-card.tone-green .escrow-kpi-num { color: var(--cw-green); }
+.escrow-kpi-card.tone-blue .escrow-kpi-num { color: #83a9cb; }
+.escrow-kpi-card.tone-red .escrow-kpi-num { color: var(--cw-red); }
+.escrow-kpi-card.tone-gold .escrow-kpi-num { color: var(--cw-yellow); }
+.escrow-kpi-card.tone-purple .escrow-kpi-num { color: #b69eed; }
+.escrow-kpi-detail { color: var(--cw-muted); font-size: 7.5px; }
+.escrow-table-wrap { margin-top: 10px; border-top: 1px solid var(--cw-border); }
+.escrow-dash-table th, .escrow-dash-table td { padding: 9px 8px; font-size: 8.5px; }
+.escrow-status-pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 999px; font-size: 8.5px; font-weight: 700; }
+.escrow-status-pill i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.escrow-status-pill.status-initiated { background: #3b3318; color: #f2cb57; }
+.escrow-status-pill.status-funds_locked { background: #163622; color: #72cf8f; }
+.escrow-status-pill.status-dispatched { background: #143542; color: #6ec0dc; }
+.escrow-status-pill.status-released { background: #2a2046; color: #b69eed; }
+.escrow-status-pill.status-disputed { background: #3f1917; color: #f48074; }
+.escrow-status-pill.status-refunded { background: #351a44; color: #d698f2; }
+.commerce-light .escrow-status-pill.status-initiated { background: #fdf6d8; color: #856404; }
+.commerce-light .escrow-status-pill.status-funds_locked { background: #e2f5e8; color: #1e7e34; }
+.commerce-light .escrow-status-pill.status-dispatched { background: #e0f2f9; color: #117a8b; }
+.commerce-light .escrow-status-pill.status-released { background: #e7e3f8; color: #5a3ba1; }
+.commerce-light .escrow-status-pill.status-disputed { background: #fbe6e6; color: #b92b27; }
+.commerce-light .escrow-status-pill.status-refunded { background: #eedef5; color: #6f42c1; }
+.escrow-row-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 5px; }
+.btn-dash-action { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--cw-border); border-radius: 3px; padding: 4px 7px; color: var(--cw-soft); background: var(--cw-bg); font-size: 7.5px; font-weight: 600; text-decoration: none; cursor: pointer; white-space: nowrap; }
+.btn-dash-action:hover { color: var(--cw-text); border-color: var(--cw-soft); }
+.btn-dash-manage { color: #17211a; background: var(--cw-accent); border-color: #d7bd67; }
+.btn-dash-manage:hover { background: #f0d985; }
+.btn-dash-dispute { background: #3f1917; color: #f48074; border-color: #5c2724; }
+.btn-dash-dispute:hover { background: #542220; }
+.commerce-light .btn-dash-dispute { background: #fbe6e6; color: #b92b27; border-color: #f0c3c3; }
+.spin-icon { animation: spin 1s linear infinite; }
+@keyframes spin { 100% { transform: rotate(360deg); } }
+.escrow-controls-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 10px 0 12px; }
+.escrow-filter-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.escrow-pill-btn { border: 1px solid var(--cw-border); border-radius: 999px; padding: 4px 10px; font-size: 8px; font-weight: 600; color: var(--cw-soft); background: var(--cw-panel); cursor: pointer; transition: all 0.15s ease; }
+.escrow-pill-btn:hover { border-color: var(--cw-soft); color: var(--cw-text); }
+.escrow-pill-btn.active { background: var(--cw-accent); color: #17211a; border-color: #d7bd67; font-weight: 700; }
+.escrow-search-box { display: flex; align-items: center; gap: 6px; border: 1px solid var(--cw-border); border-radius: 3px; padding: 0 8px; background: var(--cw-bg); min-height: 29px; min-width: 220px; }
+.escrow-search-box input { border: 0; outline: 0; background: transparent; color: var(--cw-text); font-size: 8.5px; width: 100%; }
+.modal-action-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.commerce-modal textarea { border: 1px solid var(--cw-border); border-radius: 3px; padding: 6px 8px; color: var(--cw-text); background: var(--cw-bg); font-size: 9px; resize: vertical; }
+.text-right { text-align: right; }
+@media (max-width: 900px) { .escrow-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 1100px) { .commerce-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }.dashboard-charts, .dashboard-bottom { grid-template-columns: minmax(0, 1fr); }.side-analytics { grid-template-columns: repeat(2, minmax(0, 1fr)); }.payment-method-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }.report-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 700px) { .workspace-heading { align-items: flex-start; flex-direction: column; }.workspace-heading h2 { font-size: 19px; }.workspace-heading-actions { width: 100%; }.data-origin { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }.workspace-heading-actions select { margin-left: auto; }.commerce-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }.commerce-metric { padding: 9px; }.commerce-metric > div { font-size: 8px; }.commerce-metric strong { font-size: 17px; }.commerce-metric small { font-size: 7px; }.dashboard-charts, .dashboard-bottom { gap: 8px; margin-top: 8px; }.sales-panel, .category-panel, .top-products-panel { padding: 11px; }.sales-chart { height: 138px; grid-template-columns: 30px minmax(0, 1fr); }.chart-columns { gap: 5px; }.sales-bars { gap: 2px; }.sales-bars span { width: 7px; }.side-analytics { grid-template-columns: 1fr; gap: 8px; }.top-product-row { grid-template-columns: 16px 32px minmax(0, 1fr) auto; gap: 6px; }.top-product-row img { width: 30px; height: 30px; }.top-product-row strong { font-size: 7px; }.top-product-row b { font-size: 8px; }.inventory-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }.inventory-kpis label { grid-column: span 2; }.module-table-panel { padding: 10px; }.module-toolbar { flex-wrap: wrap; }.module-toolbar label { flex-basis: 100%; }.module-toolbar select { flex: 1; }.commerce-table { min-width: 740px; }.revenue-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }.revenue-summary-item.revenue-net { grid-column: span 2; }.sales-filters { flex-wrap: wrap; justify-content: flex-end; }.sales-filters select { max-width: 140px; }.sales-insights { grid-template-columns: 1fr; }.payment-method-grid { grid-template-columns: 1fr 1fr; }.payment-callout { align-items: flex-start; }.payment-callout small { line-height: 1.5; }.shipping-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }.zones-panel { align-items: flex-start; flex-direction: column; gap: 9px; }.zones-panel > small { margin-left: 0; }.review-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }.review-filters { grid-column: span 2; }.review-card { flex-wrap: wrap; }.review-copy { flex-basis: calc(100% - 44px); }.review-actions { margin-left: 41px; }.report-grid { grid-template-columns: 1fr; }.settings-preview { grid-template-columns: 1fr; }.module-action-row { align-items: flex-start; }.module-action-row .workspace-button { flex: 0 0 auto; }.notification-row { align-items: flex-start; }.notification-row .workspace-link { align-self: center; }.notification-row p { line-height: 1.5; } }
 </style>

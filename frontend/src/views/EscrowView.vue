@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import {
   ShieldCheck, ArrowLeft, CheckCircle2, Clock, AlertTriangle,
-  Check, Lock, Unlock, Scale, RefreshCw, Search
+  Check, Lock, Unlock, Scale, RefreshCw, Search, Package, Truck
 } from 'lucide-vue-next';
 import { api, apiErrorMessage } from '../services/api';
 
@@ -112,8 +112,83 @@ const timelineSteps = computed(() => {
   ];
 });
 
+let pollTimer: number | undefined;
+const isSyncing = ref(false);
+
+function stopPolling() {
+  if (pollTimer !== undefined) {
+    window.clearTimeout(pollTimer);
+    pollTimer = undefined;
+  }
+}
+
+function scheduleNextPoll() {
+  stopPolling();
+  const currentStatus = escrowData.value?.escrow?.status;
+  if (!currentOrderNumber.value) return;
+  // If transaction is in a terminal state, no further polling is needed
+  if (currentStatus === 'RELEASED' || currentStatus === 'REFUNDED') return;
+
+  pollTimer = window.setTimeout(() => {
+    void pollEscrow();
+  }, 3000);
+}
+
+async function pollEscrow() {
+  const orderNum = currentOrderNumber.value;
+  if (!orderNum) return;
+  if (document.hidden) {
+    scheduleNextPoll();
+    return;
+  }
+  isSyncing.value = true;
+  try {
+    const { data } = await api.get(`/escrow/${encodeURIComponent(orderNum)}`);
+    const newEscrow = data.data as EscrowDetails | null;
+    if (newEscrow && escrowData.value) {
+      const prevStatus = escrowData.value.escrow?.status;
+      const nextStatus = newEscrow.escrow?.status;
+      if (prevStatus && nextStatus && prevStatus !== nextStatus) {
+        if (nextStatus === 'DISPATCHED') {
+          successMessage.value = isKhmer.value
+            ? 'ការបញ្ជាទិញត្រូវបានបញ្ជូន! រយៈពេលត្រួតពិនិត្យរបស់អ្នកបានចាប់ផ្តើម ហើយលោកអ្នកអាចបញ្ជាក់ការទទួលទំនិញបាន។'
+            : 'Package has been dispatched! Your inspection window has started and delivery confirmation is now available.';
+        } else if (nextStatus === 'RELEASED') {
+          successMessage.value = isKhmer.value
+            ? 'ការទទួលទំនិញត្រូវបានបញ្ជាក់! ប្រាក់ត្រូវបានបញ្ចេញជូនអ្នកលក់រួចរាល់។'
+            : 'Delivery has been confirmed! Funds have been released.';
+        } else if (nextStatus === 'DISPUTED') {
+          successMessage.value = isKhmer.value
+            ? 'ទំនាស់ត្រូវបានកត់ត្រា និងដាក់ជូនអ្នកគ្រប់គ្រងពិនិត្យ។'
+            : 'Dispute has been filed and submitted for review.';
+        } else if (nextStatus === 'REFUNDED') {
+          successMessage.value = isKhmer.value
+            ? 'ប្រាក់ត្រូវបានបង្វិលសងវិញរួចរាល់។'
+            : 'Funds have been refunded.';
+        }
+      }
+      escrowData.value = newEscrow;
+    }
+  } catch {
+    // Ignore background polling errors to avoid interrupting the user
+  } finally {
+    isSyncing.value = false;
+    scheduleNextPoll();
+  }
+}
+
+function onVisibilityChange() {
+  if (!document.hidden && currentOrderNumber.value) {
+    const currentStatus = escrowData.value?.escrow?.status;
+    if (currentStatus !== 'RELEASED' && currentStatus !== 'REFUNDED') {
+      void pollEscrow();
+    }
+  }
+}
+
 async function loadEscrow(orderNum: string) {
   if (!orderNum) return;
+  stopPolling();
   loading.value = true;
   error.value = '';
   try {
@@ -124,6 +199,7 @@ async function loadEscrow(orderNum: string) {
     escrowData.value = null;
   } finally {
     loading.value = false;
+    scheduleNextPoll();
   }
 }
 
@@ -134,6 +210,13 @@ async function handleSearch() {
 
 async function executeRelease() {
   if (!escrowData.value) return;
+  if (escrowData.value.escrow?.status !== 'DISPATCHED') {
+    error.value = isKhmer.value
+      ? 'មិនអាចបញ្ជាក់ការទទួលទំនិញបានទេ ដោយសារអ្នកលក់មិនទាន់បានបញ្ជូនទំនិញនៅឡើយ។'
+      : 'Cannot confirm delivery before the merchant dispatches the order.';
+    showReleaseModal.value = false;
+    return;
+  }
   actionLoading.value = true;
   error.value = '';
   successMessage.value = '';
@@ -169,13 +252,20 @@ async function executeDispute() {
 }
 
 onMounted(() => {
+  document.addEventListener('visibilitychange', onVisibilityChange);
   if (currentOrderNumber.value) {
     searchInput.value = currentOrderNumber.value;
     loadEscrow(currentOrderNumber.value);
   }
 });
 
+onBeforeUnmount(() => {
+  stopPolling();
+  document.removeEventListener('visibilitychange', onVisibilityChange);
+});
+
 watch(currentOrderNumber, (newVal) => {
+  stopPolling();
   if (newVal) {
     searchInput.value = newVal;
     loadEscrow(newVal);
@@ -198,6 +288,16 @@ watch(currentOrderNumber, (newVal) => {
         />
         <button class="button button-dark" type="button" @click="handleSearch">
           <Search :size="14" /> Search
+        </button>
+        <button
+          v-if="currentOrderNumber"
+          class="button button-outline refresh-btn"
+          type="button"
+          :title="isKhmer ? 'ធ្វើបច្ចុប្បន្នភាព' : 'Refresh escrow status'"
+          :disabled="isSyncing || loading"
+          @click="loadEscrow(currentOrderNumber)"
+        >
+          <RefreshCw :size="14" :class="{ 'spin-icon': isSyncing || loading }" />
         </button>
       </div>
     </div>
@@ -223,9 +323,19 @@ watch(currentOrderNumber, (newVal) => {
       <section class="escrow-hero-card">
         <div class="hero-header">
           <div>
-            <span class="escrow-tag">
-              <ShieldCheck :size="14" /> {{ t('demoWallet.badge') }}
-            </span>
+            <div class="hero-top-badges">
+              <span class="escrow-tag">
+                <ShieldCheck :size="14" /> {{ t('demoWallet.badge') }}
+              </span>
+              <span
+                v-if="escrowData.escrow?.status !== 'RELEASED' && escrowData.escrow?.status !== 'REFUNDED'"
+                class="live-sync-badge"
+                :title="isKhmer ? 'កំពុងធ្វើបច្ចុប្បន្នភាពស្វ័យប្រវត្តិពេលស្ថានភាពប្រែប្រួល' : 'Auto-syncing live state changes'"
+              >
+                <span class="live-pulse-dot" :class="{ syncing: isSyncing }"></span>
+                <span>{{ isSyncing ? (isKhmer ? 'កំពុងពិនិត្យ...' : 'Checking...') : (isKhmer ? 'បច្ចុប្បន្នភាពផ្ទាល់' : 'Live updates') }}</span>
+              </span>
+            </div>
             <h1>{{ t('demoWallet.escrowTitle') }}</h1>
             <p class="order-ref-text">
               Order: <strong>{{ escrowData.orderNumber }}</strong> · {{ escrowData.customerName }}
@@ -245,16 +355,43 @@ watch(currentOrderNumber, (newVal) => {
           <CheckCircle2 :size="18" /> {{ successMessage }}
         </div>
 
-        <!-- Buyer Action Prompt if Funds Locked or Dispatched -->
+        <!-- Buyer Pre-Dispatch Notice (FUNDS_LOCKED) -->
         <div
-          v-if="escrowData.escrow && (escrowData.escrow.status === 'FUNDS_LOCKED' || escrowData.escrow.status === 'DISPATCHED')"
-          class="buyer-action-bar"
+          v-if="escrowData.escrow && escrowData.escrow.status === 'FUNDS_LOCKED'"
+          class="buyer-action-bar awaiting-dispatch"
         >
           <div class="action-info">
-            <Lock :size="18" class="icon-lock" />
+            <Package :size="20" class="icon-awaiting" />
             <div>
-              <strong>{{ isDemoWallet ? t('demoWallet.walletNotice') : t('demoWallet.trackerNotice') }}</strong>
-              <p>{{ t('demoWallet.inspectionNotice') }}</p>
+              <strong>{{ isKhmer ? 'ប្រាក់ត្រូវបានទប់ទុកក្នុង Escrow · កំពុងរង់ចាំអ្នកលក់បញ្ជូនទំនិញ' : 'Funds Secured in Escrow · Awaiting Merchant Dispatch' }}</strong>
+              <p>{{ isKhmer ? 'ការទូទាត់ត្រូវបានរក្សាទុកដោយសុវត្ថិភាព។ ការបញ្ជាក់ការទទួលទំនិញនឹងបើកដំណើរការបន្ទាប់ពីអ្នកលក់បញ្ជូនកញ្ចប់ទំនិញ។' : 'Your payment is safely held in escrow custody. Delivery confirmation will unlock once the merchant dispatches your package.' }}</p>
+            </div>
+          </div>
+          <div class="action-buttons">
+            <div class="awaiting-dispatch-badge">
+              <Clock :size="14" /> {{ isKhmer ? 'មិនទាន់បញ្ជូននៅឡើយ' : 'Awaiting dispatch' }}
+            </div>
+            <button
+              class="button button-outline danger-btn"
+              type="button"
+              :title="isKhmer ? 'រាយការណ៍បញ្ហាប្រសិនបើអ្នកលក់មិនបញ្ជូនទំនិញ' : 'Report an issue if the merchant is delayed or unresponsive'"
+              @click="showDisputeModal = true"
+            >
+              <AlertTriangle :size="16" /> {{ t('demoWallet.reportIssue') }}
+            </button>
+          </div>
+        </div>
+
+        <!-- Buyer Action Prompt if Dispatched (Active Inspection Window) -->
+        <div
+          v-else-if="escrowData.escrow && escrowData.escrow.status === 'DISPATCHED'"
+          class="buyer-action-bar dispatched-active"
+        >
+          <div class="action-info">
+            <Truck :size="20" class="icon-truck" />
+            <div>
+              <strong>{{ isKhmer ? 'ទំនិញត្រូវបានបញ្ជូន · ដំណាក់កាលត្រួតពិនិត្យរបស់អ្នកទិញ' : 'Package Dispatched · Buyer Inspection Window Active' }}</strong>
+              <p>{{ isKhmer ? 'សូមពិនិត្យទំនិញរបស់អ្នកពេលមកដល់ រួចចុចបញ្ជាក់ការទទួលទំនិញខាងក្រោមដើម្បីបញ្ចប់។' : 'Please inspect your items upon delivery, then confirm receipt below to release payment.' }}</p>
             </div>
           </div>
           <div class="action-buttons">
@@ -418,6 +555,19 @@ watch(currentOrderNumber, (newVal) => {
   font-size: 13px;
   min-width: 260px;
 }
+.refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 12px;
+}
+.spin-icon {
+  animation: spin 1s linear infinite;
+}
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
 
 .escrow-hero-card {
   background: linear-gradient(135deg, #1b3425 0%, #112218 100%);
@@ -434,6 +584,54 @@ watch(currentOrderNumber, (newVal) => {
   align-items: flex-start;
   flex-wrap: wrap;
   gap: 1.5rem;
+}
+
+.hero-top-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.hero-top-badges .escrow-tag {
+  margin-bottom: 0;
+}
+.live-sync-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(144, 206, 161, 0.15);
+  border: 1px solid rgba(144, 206, 161, 0.35);
+  color: #92e0ab;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.live-pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: #52e18b;
+  box-shadow: 0 0 0 0 rgba(82, 225, 139, 0.7);
+  animation: live-pulse-ring 2s infinite;
+}
+.live-pulse-dot.syncing {
+  background-color: #ffd166;
+  box-shadow: 0 0 0 0 rgba(255, 209, 102, 0.7);
+  animation: live-pulse-ring 0.8s infinite;
+}
+@keyframes live-pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgba(82, 225, 139, 0.7);
+  }
+  70% {
+    box-shadow: 0 0 0 7px rgba(82, 225, 139, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(82, 225, 139, 0);
+  }
 }
 
 .escrow-tag {
@@ -515,6 +713,31 @@ watch(currentOrderNumber, (newVal) => {
   align-items: center;
   flex-wrap: wrap;
   gap: 1rem;
+}
+.buyer-action-bar.awaiting-dispatch {
+  background: rgba(229, 199, 106, 0.08);
+  border-color: rgba(229, 199, 106, 0.25);
+}
+.icon-awaiting {
+  color: #e5c76a;
+  flex-shrink: 0;
+}
+.icon-truck {
+  color: #6dd4f7;
+  flex-shrink: 0;
+}
+.awaiting-dispatch-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(229, 199, 106, 0.12);
+  border: 1px solid rgba(229, 199, 106, 0.35);
+  color: #f7d660;
+  padding: 8px 14px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
 }
 .action-info {
   display: flex;

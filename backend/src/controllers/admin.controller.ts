@@ -8,12 +8,75 @@ import { prisma } from '../lib/prisma.js';
 import { HttpError, success } from '../utils/http.js';
 
 export async function dashboard(_req: Request, res: Response) {
-  const [orders, customers, products, revenue, recentOrders] = await Promise.all([
-    prisma.order.count(), prisma.user.count({ where: { role: 'CUSTOMER' } }), prisma.product.count(),
+  const [
+    orders,
+    customers,
+    products,
+    revenue,
+    recentOrders,
+    escrowTotal,
+    escrowLocked,
+    escrowDispatched,
+    escrowReleased,
+    escrowDisputed,
+    escrowVolume,
+    recentEscrows
+  ] = await Promise.all([
+    prisma.order.count(),
+    prisma.user.count({ where: { role: 'CUSTOMER' } }),
+    prisma.product.count(),
     prisma.order.aggregate({ where: { status: { not: 'CANCELLED' } }, _sum: { total: true } }),
-    prisma.order.findMany({ take: 8, orderBy: { createdAt: 'desc' }, include: { items: true } })
+    prisma.order.findMany({ take: 8, orderBy: { createdAt: 'desc' }, include: { items: true } }),
+    prisma.escrowRecord.count(),
+    prisma.escrowRecord.count({ where: { status: 'FUNDS_LOCKED' } }),
+    prisma.escrowRecord.count({ where: { status: 'DISPATCHED' } }),
+    prisma.escrowRecord.count({ where: { status: 'RELEASED' } }),
+    prisma.escrowRecord.count({ where: { status: 'DISPUTED' } }),
+    prisma.escrowRecord.aggregate({ _sum: { amount: true } }),
+    prisma.escrowRecord.findMany({
+      take: 25,
+      orderBy: { createdAt: 'desc' },
+      include: {
+        order: {
+          select: {
+            orderNumber: true,
+            customerName: true,
+            customerPhone: true,
+            total: true,
+            paymentMethod: true,
+            status: true,
+            createdAt: true,
+            items: {
+              select: {
+                productNameEn: true,
+                productNameKm: true,
+                quantity: true
+              }
+            }
+          }
+        }
+      }
+    })
   ]);
-  res.json(success({ orders, customers, products, revenue: revenue._sum.total ?? new Prisma.Decimal(0), recentOrders }));
+
+  const escrowStats = {
+    total: escrowTotal,
+    fundsLocked: escrowLocked,
+    dispatched: escrowDispatched,
+    released: escrowReleased,
+    disputed: escrowDisputed,
+    totalVolume: escrowVolume._sum.amount ?? new Prisma.Decimal(0)
+  };
+
+  res.json(success({
+    orders,
+    customers,
+    products,
+    revenue: revenue._sum.total ?? new Prisma.Decimal(0),
+    recentOrders,
+    escrowStats,
+    recentEscrows
+  }));
 }
 
 export async function adminOrders(_req: Request, res: Response) {

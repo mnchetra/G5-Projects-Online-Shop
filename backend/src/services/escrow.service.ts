@@ -86,7 +86,10 @@ export async function releaseEscrowFunds(orderNumber: string, userId: string) {
   if (!order || !order.escrow) throw new HttpError(404, 'Escrow agreement not found');
   if (order.userId !== userId) throw new HttpError(403, 'Only the customer who placed this order can confirm delivery');
 
-  if (order.escrow.status !== EscrowStatus.FUNDS_LOCKED && order.escrow.status !== EscrowStatus.DISPATCHED) {
+  if (order.escrow.status !== EscrowStatus.DISPATCHED) {
+    if (order.escrow.status === EscrowStatus.FUNDS_LOCKED) {
+      throw new HttpError(400, 'Cannot confirm delivery: the product has not been dispatched yet by the seller');
+    }
     throw new HttpError(409, `Cannot release funds when escrow is in ${order.escrow.status} state`);
   }
 
@@ -94,7 +97,7 @@ export async function releaseEscrowFunds(orderNumber: string, userId: string) {
   const releaseTxHash = null;
   const escrow = await prisma.$transaction(async (tx) => {
     const transitioned = await tx.escrowRecord.updateMany({
-      where: { id: order.escrow!.id, status: { in: [EscrowStatus.FUNDS_LOCKED, EscrowStatus.DISPATCHED] } },
+      where: { id: order.escrow!.id, status: EscrowStatus.DISPATCHED },
       data: {
         status: EscrowStatus.RELEASED,
         releaseTxHash,
