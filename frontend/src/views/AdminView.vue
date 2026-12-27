@@ -6,12 +6,9 @@ import { Boxes, ClipboardList, UsersRound, Plus, X, Trash2, Pencil, Tags, Shield
 import AdminOrdersTable from '../components/AdminOrdersTable.vue';
 import AdminSecurityCenter, { type AdminSecuritySection } from '../components/AdminSecurityCenter.vue';
 import AdminCommerceWorkspace, { type CommerceWorkspaceSection } from '../components/AdminCommerceWorkspace.vue';
-<<<<<<< HEAD
-=======
 import AdminEscrowDesk from '../components/AdminEscrowDesk.vue';
 import AdminAccountsPanel from '../components/AdminAccountsPanel.vue';
 import { useAuthStore } from '../stores/auth';
->>>>>>> main
 import { api, apiErrorMessage } from '../services/api';
 import type { Product } from '../data/products';
 
